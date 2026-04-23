@@ -346,7 +346,7 @@ def train(
     log_interval: int = 100,
     save_interval: int = 10,
     sample_interval: int = 10,
-    use_wandb: bool = False,
+    use_wandb: bool = True,
     wandb_project: str = "drifting-model",
     wandb_entity: Optional[str] = None,
     wandb_run_name: Optional[str] = None,
@@ -694,10 +694,12 @@ def main():
         help="Sample generation interval (epochs)",
     )
     parser.add_argument(
-        "--use_wandb",
-        action="store_true",
-        help="Use Weights & Biases for logging",
+        "--no_wandb",
+        action="store_false",
+        dest="use_wandb",
+        help="Disable Weights & Biases for logging",
     )
+    parser.set_defaults(use_wandb=True)
     parser.add_argument(
         "--wandb_project",
         type=str,
