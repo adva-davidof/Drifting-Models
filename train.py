@@ -15,6 +15,11 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
 
+try:
+    import wandb
+except ImportError:
+    wandb = None
+
 from model import DriftDiT_Tiny, DriftDiT_Small, DriftDiT_models
 from drifting import (
     compute_V,
@@ -341,13 +346,31 @@ def train(
     log_interval: int = 100,
     save_interval: int = 10,
     sample_interval: int = 10,
+    use_wandb: bool = False,
+    wandb_project: str = "drifting-model",
+    wandb_entity: Optional[str] = None,
+    wandb_run_name: Optional[str] = None,
 ):
     """Main training function."""
     set_seed(seed)
 
     # Get config
     config = MNIST_CONFIG.copy() if dataset.lower() == "mnist" else CIFAR10_CONFIG.copy()
-    config["dataset"] = dataset
+    config.update({
+        "dataset": dataset,
+        "seed": seed,
+        "resume": resume,
+    })
+
+    # Initialize wandb
+    if use_wandb and wandb is not None:
+        wandb.init(
+            project=wandb_project,
+            entity=wandb_entity,
+            name=wandb_run_name,
+            config=config,
+            tags=[dataset],
+        )
 
     # Setup device
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -478,6 +501,16 @@ def train(
             num_batches += 1
             global_step += 1
 
+            # Wandb logging
+            if use_wandb and wandb is not None:
+                wandb.log({
+                    "train/loss": info["loss"],
+                    "train/drift_norm": info["drift_norm"],
+                    "train/grad_norm": info["grad_norm"],
+                    "train/lr": scheduler.get_lr(),
+                    "epoch": epoch + 1,
+                }, step=global_step)
+
             # Logging
             if global_step % log_interval == 0:
                 lr = scheduler.get_lr()
@@ -499,6 +532,8 @@ def train(
                     device,
                     str(sample_path),
                     num_per_class=8,
+                    use_wandb=use_wandb,
+                    step=global_step,
                 )
                 print(f"Saved samples to {sample_path}")
 
@@ -511,6 +546,13 @@ def train(
             f"Avg Loss: {avg_loss:.4f} | "
             f"Avg Drift Norm: {avg_drift:.4f}\n"
         )
+        
+        if use_wandb and wandb is not None:
+            wandb.log({
+                "epoch/avg_loss": avg_loss,
+                "epoch/avg_drift_norm": avg_drift,
+                "epoch/time": epoch_time,
+            }, step=global_step)
 
         # Save checkpoint
         if (epoch + 1) % save_interval == 0:
@@ -536,6 +578,8 @@ def train(
                 device,
                 str(sample_path),
                 num_per_class=8,
+                use_wandb=use_wandb,
+                step=global_step,
             )
             print(f"Saved samples to {sample_path}")
 
@@ -553,6 +597,9 @@ def train(
     )
     print(f"Training complete! Final checkpoint saved to {final_path}")
 
+    if use_wandb and wandb is not None:
+        wandb.finish()
+
 
 @torch.no_grad()
 def generate_samples(
@@ -562,6 +609,8 @@ def generate_samples(
     save_path: str,
     num_per_class: int = 8,
     alpha: float = 1.5,
+    use_wandb: bool = False,
+    step: Optional[int] = None,
 ):
     """Generate samples for visualization."""
     model.eval()
@@ -575,8 +624,7 @@ def generate_samples(
     for c in range(num_classes):
         noise = torch.randn(num_per_class, in_channels, img_size, img_size, device=device)
         labels = torch.full((num_per_class,), c, device=device, dtype=torch.long)
-        alpha_tensor = torch.full((num_per_class,), alpha, device=device)
-
+        
         # Use CFG
         x = model.forward_with_cfg(noise, labels, alpha=alpha)
         samples.append(x)
@@ -585,6 +633,14 @@ def generate_samples(
     samples = samples.clamp(-1, 1)
 
     save_image_grid(samples, save_path, nrow=num_per_class)
+
+    if use_wandb and wandb is not None:
+        from utils import make_image_grid
+        grid = make_image_grid(samples, nrow=num_per_class)
+        # grid is (H, W, C) or (H, W)
+        wandb.log({
+            "samples": [wandb.Image(grid, caption=f"Step {step}" if step else "Samples")]
+        }, step=step)
 
 
 def main():
@@ -637,6 +693,29 @@ def main():
         default=10,
         help="Sample generation interval (epochs)",
     )
+    parser.add_argument(
+        "--use_wandb",
+        action="store_true",
+        help="Use Weights & Biases for logging",
+    )
+    parser.add_argument(
+        "--wandb_project",
+        type=str,
+        default="drifting-model",
+        help="Wandb project name",
+    )
+    parser.add_argument(
+        "--wandb_entity",
+        type=str,
+        default=None,
+        help="Wandb entity (username or team name)",
+    )
+    parser.add_argument(
+        "--wandb_run_name",
+        type=str,
+        default=None,
+        help="Wandb run name",
+    )
 
     args = parser.parse_args()
 
@@ -649,6 +728,10 @@ def main():
         log_interval=args.log_interval,
         save_interval=args.save_interval,
         sample_interval=args.sample_interval,
+        use_wandb=args.use_wandb,
+        wandb_project=args.wandb_project,
+        wandb_entity=args.wandb_entity,
+        wandb_run_name=args.wandb_run_name,
     )
 
 

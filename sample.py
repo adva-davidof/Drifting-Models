@@ -11,6 +11,11 @@ import torch
 import torch.nn as nn
 import numpy as np
 
+try:
+    import wandb
+except ImportError:
+    wandb = None
+
 from model import DriftDiT_models
 from utils import (
     load_checkpoint,
@@ -234,6 +239,10 @@ def sample_and_save(
     alpha: float = 1.5,
     seed: int = 42,
     compute_fid: bool = False,
+    use_wandb: bool = False,
+    wandb_project: str = "drifting-model-eval",
+    wandb_entity: Optional[str] = None,
+    wandb_run_name: Optional[str] = None,
 ):
     """
     Load model and generate samples.
@@ -247,6 +256,10 @@ def sample_and_save(
         alpha: CFG scale
         seed: Random seed
         compute_fid: Whether to compute FID score
+        use_wandb: Whether to use wandb
+        wandb_project: Wandb project name
+        wandb_entity: Wandb entity
+        wandb_run_name: Wandb run name
     """
     set_seed(seed)
 
@@ -259,6 +272,22 @@ def sample_and_save(
     print(f"Loading checkpoint from {checkpoint_path}...")
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     config = checkpoint.get("config", {})
+    
+    # Initialize wandb
+    if use_wandb and wandb is not None:
+        wandb.init(
+            project=wandb_project,
+            entity=wandb_entity,
+            name=wandb_run_name,
+            config={
+                "checkpoint": checkpoint_path,
+                "dataset": dataset,
+                "alpha": alpha,
+                "seed": seed,
+                **config
+            },
+            tags=[dataset, "eval"],
+        )
 
     # Determine model config
     if dataset.lower() == "mnist":
@@ -304,6 +333,10 @@ def sample_and_save(
     grid_path = output_dir / f"class_grid_alpha{alpha:.1f}.png"
     save_image_grid(grid, str(grid_path), nrow=samples_per_class)
     print(f"Saved class grid to {grid_path}")
+    
+    if use_wandb and wandb is not None:
+        from utils import make_image_grid
+        wandb.log({"class_grid": [wandb.Image(make_image_grid(grid, nrow=samples_per_class), caption=f"Class Grid alpha={alpha}")]})
 
     # Generate random samples
     print(f"Generating {num_samples} random samples...")
@@ -320,6 +353,9 @@ def sample_and_save(
     nrow = int(np.ceil(np.sqrt(num_samples)))
     save_image_grid(samples, str(samples_path), nrow=nrow)
     print(f"Saved random samples to {samples_path}")
+    
+    if use_wandb and wandb is not None:
+        wandb.log({"random_samples": [wandb.Image(make_image_grid(samples, nrow=nrow), caption=f"Random Samples alpha={alpha}")]})
 
     # Alpha sweep
     print("Generating alpha sweep...")
@@ -337,6 +373,9 @@ def sample_and_save(
         sweep_path = output_dir / f"alpha_sweep_class{label}.png"
         save_image_grid(sweep_samples, str(sweep_path), nrow=8)
         print(f"Saved alpha sweep for class {label} to {sweep_path}")
+        
+        if use_wandb and wandb is not None:
+            wandb.log({f"alpha_sweep_class_{label}": [wandb.Image(make_image_grid(sweep_samples, nrow=8), caption=f"Alpha Sweep Class {label}")]})
 
     # Compute FID if requested
     if compute_fid:
@@ -355,7 +394,7 @@ def sample_and_save(
                 transforms.ToTensor(),
                 transforms.Normalize([0.5, 0.5, 0.5], [0.5, 0.5, 0.5]),
             ])
-            test_dataset = datasets.CIFAR10("./data", train=False, download=True, transform=transform)
+            test_dataset = datasets.CIFAR10("./data", train=False, download=True, transform=test_transform if 'test_transform' in locals() else transform)
 
         real_images = torch.stack([test_dataset[i][0] for i in range(len(test_dataset))])
 
@@ -374,8 +413,13 @@ def sample_and_save(
         # Save FID result
         with open(output_dir / "fid_score.txt", "w") as f:
             f.write(f"FID Score (alpha={alpha}): {fid:.2f}\n")
+            
+        if use_wandb and wandb is not None:
+            wandb.log({"fid_score": fid})
 
     print("\nSampling complete!")
+    if use_wandb and wandb is not None:
+        wandb.finish()
 
 
 def main():
@@ -428,6 +472,29 @@ def main():
         action="store_true",
         help="Whether to compute FID score",
     )
+    parser.add_argument(
+        "--use_wandb",
+        action="store_true",
+        help="Use Weights & Biases for logging",
+    )
+    parser.add_argument(
+        "--wandb_project",
+        type=str,
+        default="drifting-model-eval",
+        help="Wandb project name",
+    )
+    parser.add_argument(
+        "--wandb_entity",
+        type=str,
+        default=None,
+        help="Wandb entity",
+    )
+    parser.add_argument(
+        "--wandb_run_name",
+        type=str,
+        default=None,
+        help="Wandb run name",
+    )
 
     args = parser.parse_args()
 
@@ -440,6 +507,10 @@ def main():
         alpha=args.alpha,
         seed=args.seed,
         compute_fid=args.compute_fid,
+        use_wandb=args.use_wandb,
+        wandb_project=args.wandb_project,
+        wandb_entity=args.wandb_entity,
+        wandb_run_name=args.wandb_run_name,
     )
 
 
